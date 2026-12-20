@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>워터마크 지우개</title>
+<style>
+  :root{--bg:#f2f4f8;--panel:#fff;--line:#dde2ea;--ink:#1f2633;--sub:#6b7486;--accent:#ff5a5f}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;font-family:"Pretendard","Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:var(--ink);background:var(--bg)}
+  button,input,select{font:inherit}
+  header{display:flex;align-items:center;gap:12px;padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+  header h1{font-size:18px;margin:0;margin-right:auto}
+  .btn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 12px;font-size:14px;cursor:pointer}
+  .btn:hover{background:#f4f6fa}
+  .btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.on{background:#1f2633;color:#fff;border-color:#1f2633}
+  .btn:disabled{opacity:.45;cursor:default}
+  .tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .tools label{font-size:13px;color:var(--sub);display:flex;align-items:center;gap:6px}
+  .sep{width:1px;height:24px;background:var(--line)}
+  main{position:relative;height:calc(100vh - 118px);overflow:auto;display:flex;align-items:center;justify-content:center;padding:16px}
+  .stage{position:relative;line-height:0;box-shadow:0 4px 24px rgba(0,0,0,.12);background:
+    repeating-conic-gradient(#e7eaf0 0 25%, #fff 0 50%) 0 0/20px 20px}
+  .stage canvas{display:block}
+  #mask{position:absolute;inset:0;cursor:crosshair;touch-action:none}
+  .drop{text-align:center;color:var(--sub);border:2px dashed #c5ccd8;border-radius:18px;padding:60px 40px;background:#fff;max-width:520px;line-height:1.7}
+  .drop b{color:var(--ink);font-size:18px}
+  .drop.hover{border-color:var(--accent)}
+  .note{font-size:12px;color:var(--sub);padding:0 18px 10px;background:var(--panel)}
+  #busy{position:fixed;inset:0;background:rgba(255,255,255,.6);display:none;align-items:center;justify-content:center;font-weight:700;font-size:18px;z-index:9}
+  footer{position:fixed;right:12px;bottom:8px;font-size:11px;color:var(--sub)}
+</style>
+</head>
+<body>
+<header>
+  <h1>🧽 워터마크 지우개</h1>
+  <button class="btn" id="openBtn">📂 이미지 열기</button>
+  <button class="btn pri" id="downBtn" disabled>💾 내려받기 (PNG)</button>
+  <input type="file" id="file" accept="image/*" hidden>
+</header>
+<div class="tools">
+  <button class="btn on" id="brushBtn">🖌️ 붓으로 칠하기</button>
+  <button class="btn" id="rectBtn">⬛ 네모로 고르기</button>
+  <label>붓 크기 <input type="range" id="size" min="4" max="120" value="28"> <span id="sizeV">28</span></label>
+  <div class="sep"></div>
+  <button class="btn pri" id="eraseBtn" disabled>✨ 칠한 부분 지우기</button>
+  <button class="btn" id="clearMask" disabled>칠한 표시 취소</button>
+  <button class="btn" id="undoBtn" disabled>↩️ 되돌리기</button>
+  <button class="btn" id="resetBtn" disabled>원본으로</button>
+  <div class="sep"></div>
+  <label>보기 <select id="zoom"><option value="fit">화면에 맞춤</option><option value="1">100%</option><option value="2">200%</option></select></label>
+</div>
+<div class="note">워터마크 위를 빨갛게 칠한 뒤 ✨ 지우기를 누르세요. 주변 색으로 자연스럽게 메워 줍니다. 여러 번 나누어 지우면 더 깔끔합니다. 이미지는 인터넷으로 보내지 않고 이 브라우저 안에서만 처리됩니다. 직접 만들었거나 사용 권한이 있는 이미지에만 써 주세요.</div>
+<main id="main">
+  <div class="drop" id="drop"><b>이미지를 여기로 끌어다 놓거나</b><br>위의 📂 이미지 열기를 누르세요<br>(Ctrl+V로 붙여 넣기도 됩니다)</div>
+  <div class="stage" id="stage" hidden>
+    <canvas id="img"></canvas>
+    <canvas id="mask"></canvas>
+  </div>
+</main>
+<div id="busy">지우는 중…</div>
+<footer>만든이: 한문김선생 · kneo2001@naver.com</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const imgC = $('#img'), maskC = $('#mask');
+const ictx = imgC.getContext('2d', {willReadFrequently:true});
+const mctx = maskC.getContext('2d', {willReadFrequently:true});
+let W=0, H=0, original=null, history=[], tool='brush', fileName='image';
+let drawing=false, last=null, rectStart=null, rectSnap=null;
+
+function enable(on){ ['downBtn','eraseBtn','clearMask','resetBtn'].forEach(id=>$('#'+id).disabled=!on); }
+function loadImage(src, name){
+  const im = new Image();
+  im.onload = () => {
+    W = im.naturalWidth; H = im.naturalHeight;
+    imgC.width = maskC.width = W; imgC.height = maskC.height = H;
+    ictx.drawImage(im,0,0); original = ictx.getImageData(0,0,W,H);
+    history=[]; mctx.clearRect(0,0,W,H);
+    $('#drop').hidden = true; $('#stage').hidden = false;
+    fileName = (name||'image').replace(/\.[^.]+$/,'');
+    enable(true); $('#undoBtn').disabled = true; applyZoom();
+  };
+  im.onerror = () => alert('이미지를 열 수 없어요. 다른 파일을 골라 주세요.');
+  im.src = src;
+}
+function openFile(f){ if(!f || !f.type.startsWith('image/')) return; const u = URL.createObjectURL(f); loadImage(u, f.name); }
+$('#openBtn').onclick = () => $('#file').click();
+$('#file').onchange = e => openFile(e.target.files[0]);
+const drop = $('#main');
+drop.addEventListener('dragover', e=>{ e.preventDefault(); $('#drop').classList.add('hover'); });
+drop.addEventListener('dragleave', ()=> $('#drop').classList.remove('hover'));
+drop.addEventListener('drop', e=>{ e.preventDefault(); $('#drop').classList.remove('hover'); openFile(e.dataTransfer.files[0]); });
+window.addEventListener('paste', e=>{ const it=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/')); if(it) openFile(it.getAsFile()); });
+
+/* 보기 배율 */
+function applyZoom(){
+  if(!W) return;
+  const z = $('#zoom').value; let s;
+  if(z==='fit'){ const m=$('#main'); s = Math.min((m.clientWidth-32)/W, (m.clientHeight-32)/H, 1); }
+  else s = +z;
+  [imgC, maskC].forEach(c=>{ c.style.width = W*s+'px'; c.style.height = H*s+'px'; });
+}
+$('#zoom').onchange = applyZoom; window.addEventListener('resize', applyZoom);
+
+/* 도구 */
+$('#size').oninput = e => $('#sizeV').textContent = e.target.value;
+$('#brushBtn').onclick = () => { tool='brush'; $('#brushBtn').classList.add('on'); $('#rectBtn').classList.remove('on'); };
+$('#rectBtn').onclick = () => { tool='rect'; $('#rectBtn').classList.add('on'); $('#brushBtn').classList.remove('on'); };
+function pos(e){ const r = maskC.getBoundingClientRect(); return {x:(e.clientX-r.left)*W/r.width, y:(e.clientY-r.top)*H/r.height}; }
+const PAINT = 'rgba(255,40,60,0.55)';
+function line(a,b){
+  const sz = +$('#size').value * W / maskC.getBoundingClientRect().width;
+  mctx.globalCompositeOperation='source-over'; mctx.strokeStyle=PAINT; mctx.fillStyle=PAINT;
+  mctx.lineCap='round'; mctx.lineJoin='round'; mctx.lineWidth=sz;
+  // 같은 획 안에서 색이 겹쳐 진해지지 않도록 'copy' 대신 불투명 판정용으로만 사용
+  mctx.beginPath(); mctx.moveTo(a.x,a.y); mctx.lineTo(b.x,b.y); mctx.stroke();
+}
+maskC.addEventListener('pointerdown', e=>{
+  if(!W) return; maskC.setPointerCapture(e.pointerId); drawing=true; const p=pos(e);
+  if(tool==='brush'){ last=p; line(p,p); }
+  else { rectStart=p; rectSnap=mctx.getImageData(0,0,W,H); }
+});
+maskC.addEventListener('pointermove', e=>{
+  if(!drawing) return; const p=pos(e);
+  if(tool==='brush'){ line(last,p); last=p; }
+  else { mctx.putImageData(rectSnap,0,0); mctx.fillStyle=PAINT;
+    mctx.fillRect(Math.min(rectStart.x,p.x), Math.min(rectStart.y,p.y), Math.abs(p.x-rectStart.x), Math.abs(p.y-rectStart.y)); }
+});
+['pointerup','pointercancel'].forEach(ev=>maskC.addEventListener(ev, ()=>{ drawing=false; }));
+$('#clearMask').onclick = () => mctx.clearRect(0,0,W,H);
+
+/* 지우기(인페인팅): 바깥에서 안쪽으로 채운 뒤 부드럽게 다듬기 */
+function inpaint(){
+  const m = mctx.getImageData(0,0,W,H).data;
+  const id = ictx.getImageData(0,0,W,H), d = id.data;
+  const N = W*H, mask = new Uint8Array(N);
+  let x0=W, y0=H, x1=-1, y1=-1, cnt=0;
+  for(let i=0;i<N;i++) if(m[i*4+3]>10){ mask[i]=1; cnt++; const x=i%W, y=(i/W)|0; if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; }
+  if(!cnt) return false;
+  // 칠한 영역을 1픽셀 넓혀 워터마크 가장자리 잔상 줄이기
+  const grow = mask.slice();
+  for(let y=Math.max(0,y0-1); y<=Math.min(H-1,y1+1); y++) for(let x=Math.max(0,x0-1); x<=Math.min(W-1,x1+1); x++){
+    const i=y*W+x; if(mask[i]) continue;
+    if((x>0&&mask[i-1])||(x<W-1&&mask[i+1])||(y>0&&mask[i-W])||(y<H-1&&mask[i+W])) grow[i]=1;
+  }
+  const hole = grow; x0=Math.max(0,x0-1); y0=Math.max(0,y0-1); x1=Math.min(W-1,x1+1); y1=Math.min(H-1,y1+1);
+  const known = new Uint8Array(N); for(let i=0;i<N;i++) known[i] = hole[i]?0:1;
+  const R=new Float32Array(N), G=new Float32Array(N), B=new Float32Array(N), A=new Float32Array(N);
+  for(let i=0;i<N;i++){ R[i]=d[i*4]; G[i]=d[i*4+1]; B[i]=d[i*4+2]; A[i]=d[i*4+3]; }
+  const nb = [[-1,0,1],[1,0,1],[0,-1,1],[0,1,1],[-1,-1,.7],[1,-1,.7],[-1,1,.7],[1,1,.7]];
+  // 1단계: 양파 껍질 벗기듯 바깥부터 채우기
+  let remaining = 0; for(let i=0;i<N;i++) if(!known[i]) remaining++;
+  let guard = 0;
+  while(remaining>0 && guard++<4000){
+    const fill=[];
+    for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++){
+      const i=y*W+x; if(known[i]) continue;
+      let r=0,g=0,b=0,a=0,w=0;
+      for(const [dx,dy,wt] of nb){ const xx=x+dx, yy=y+dy; if(xx<0||yy<0||xx>=W||yy>=H) continue; const j=yy*W+xx; if(!known[j]) continue; r+=R[j]*wt; g+=G[j]*wt; b+=B[j]*wt; a+=A[j]*wt; w+=wt; }
+      if(w>0) fill.push(i, r/w, g/w, b/w, a/w);
+    }
+    if(!fill.length) break;
+    for(let k=0;k<fill.length;k+=5){ const i=fill[k]; R[i]=fill[k+1]; G[i]=fill[k+2]; B[i]=fill[k+3]; A[i]=fill[k+4]; known[i]=1; remaining--; }
+  }
+  // 2단계: 채운 곳만 여러 번 고르게 다듬기
+  const idx=[]; for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++){ const i=y*W+x; if(hole[i]) idx.push(i); }
+  const iters = Math.min(200, 40 + Math.round(Math.sqrt(idx.length)));
+  for(let t=0;t<iters;t++){
+    for(const i of idx){
+      const x=i%W, y=(i/W)|0; let r=0,g=0,b=0,a=0,w=0;
+      if(x>0){r+=R[i-1];g+=G[i-1];b+=B[i-1];a+=A[i-1];w++;}
+      if(x<W-1){r+=R[i+1];g+=G[i+1];b+=B[i+1];a+=A[i+1];w++;}
+      if(y>0){r+=R[i-W];g+=G[i-W];b+=B[i-W];a+=A[i-W];w++;}
+      if(y<H-1){r+=R[i+W];g+=G[i+W];b+=B[i+W];a+=A[i+W];w++;}
+      R[i]=r/w; G[i]=g/w; B[i]=b/w; A[i]=a/w;
+    }
+  }
+  // 3단계: 아주 약한 결 넣기(너무 매끈한 얼룩 방지)
+  for(const i of idx){
+    const n = (Math.random()-0.5)*4;
+    d[i*4]=Math.max(0,Math.min(255,R[i]+n)); d[i*4+1]=Math.max(0,Math.min(255,G[i]+n)); d[i*4+2]=Math.max(0,Math.min(255,B[i]+n)); d[i*4+3]=A[i];
+  }
+  ictx.putImageData(id,0,0);
+  return true;
+}
+$('#eraseBtn').onclick = () => {
+  $('#busy').style.display='flex';
+  setTimeout(()=>{
+    const before = ictx.getImageData(0,0,W,H);
+    try{
+      if(inpaint()){ history.push(before); if(history.length>20) history.shift(); $('#undoBtn').disabled=false; mctx.clearRect(0,0,W,H); }
+      else alert('먼저 지울 부분을 칠해 주세요.');
+    }finally{ $('#busy').style.display='none'; }
+  }, 30);
+};
+$('#undoBtn').onclick = () => { const s=history.pop(); if(s) ictx.putImageData(s,0,0); $('#undoBtn').disabled=!history.length; };
+$('#resetBtn').onclick = () => { if(original && confirm('처음 연 원본으로 되돌릴까요?')){ ictx.putImageData(original,0,0); history=[]; $('#undoBtn').disabled=true; mctx.clearRect(0,0,W,H); } };
+$('#downBtn').onclick = () => {
+  imgC.toBlob(b=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=fileName+'_지움.png'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000); }, 'image/png');
+};
+window.addEventListener('keydown', e=>{ if((e.ctrlKey||e.metaKey) && e.key==='z'){ e.preventDefault(); $('#undoBtn').click(); } });
+</script>
+</body>
+</html>
